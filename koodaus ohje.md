@@ -21,3 +21,5 @@ Build a general-purpose, public Python command-line tool for auditing Google She
 
 - Formula footprint diagnostics count exact formula inputs, not spill result rows or allocated grid rows. Blank results are review evidence only; never automatically delete formulas based on them. Preserve suspicious cells in snapshots and repair confirmed defects at the source spreadsheet.
 - Per-sheet load metrics are measured in the built-in WebApp. Workbook round-trip, local normalization and local checking times are separate. Missing per-sheet measurements remain null; never fabricate them from workbook totals. Timing metadata is excluded from hashes.
+
+- Formula-area warnings must be data-aware: valid rows may be supported by literal inputs or calculated/spill values, including zero and false. Do not warn solely because a table has many formulas. Only recorded blank formula results without row data qualify as empty support; missing results remain unknown. Check contiguous empty spans without letting distant notes hide them. Preserve raw metrics and exact warning ranges.

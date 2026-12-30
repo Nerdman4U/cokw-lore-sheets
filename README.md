@@ -357,9 +357,21 @@ spill with 2,000 result rows is still one formula. Reserved empty grid rows alon
 are not a warning. Zero, false, errors and unavailable results are never treated
 as confirmed blank outputs. Incomplete captures are labelled explicitly.
 
-Default warning limits are formula row 500, 500 distinct formula rows, and 100
-distinct blank-tail rows beyond the last literal input. These are review
-thresholds, not assertions that a formula is useless. Configure expected large
+Valid table size alone never produces a warning. A formula row is supported by
+nonblank literal input or a nonblank calculated/spill result anywhere on that row.
+Zero and false count as data. A recorded blank formula result is a candidate only
+when its row has no such data; missing results remain unknown. Structured errors
+are neither blank results nor evidence supporting another blank formula.
+
+The legacy configuration names remain accepted with data-aware meanings:
+`max_formula_row` is the maximum empty extent beyond the last data row (default
+500); `max_formula_rows` limits distinct blank-result formula rows without data
+(default 500); `min_blank_tail_rows` detects contiguous empty formula spans of at
+least 100 rows per column. A note far below a table does not hide an empty block,
+and short scattered gaps do not become one contiguous tail. Full formula counts
+and raw row bounds remain report metrics even for valid large tables.
+
+These are review thresholds, not assertions that a formula is useless. Configure
 tables separately, or lower limits for small forms:
 
 ```json

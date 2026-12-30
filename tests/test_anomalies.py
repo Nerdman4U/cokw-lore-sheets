@@ -51,6 +51,67 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(audit(snap, cfg)["warning_count"], 1)
         self.assertEqual(audit(snap, validate({"anomalies": {"enabled": False}}))["warning_count"], 0)
 
+    def test_large_valid_table_is_not_a_formula_size_anomaly(self):
+        cells = {}
+        for row in range(2, 1602):
+            cells[f"A{row}"] = {"input": {"stringValue": f"Record {row}"}}
+            cells[f"B{row}"] = cell(result={"numberValue": row})
+            cells[f"C{row}"] = cell()  # Optional field awaits a value on a real record.
+        report = audit(snapshot(cells), {})
+        self.assertEqual(report["warning_count"], 0)
+        self.assertEqual(report["sheets"][0]["formula_rows"], 1600)
+        self.assertEqual(report["sheets"][0]["blank_formula_rows_without_data"], 0)
+
+    def test_calculated_only_rows_and_spills_are_data_support(self):
+        for entered in ({}, {"formulaValue": "=A1"}):
+            for result in ({"numberValue": 0}, {"boolValue": False}, {"stringValue": "Record"}):
+                with self.subTest(entered=entered, result=result):
+                    cells = {}
+                    for row in range(2, 1102):
+                        cells[f"A{row}"] = {"input": deepcopy(entered), "result": deepcopy(result)}
+                        cells[f"B{row}"] = cell()
+                    self.assertEqual(audit(snapshot(cells), {})["warning_count"], 0)
+
+    def test_large_table_with_short_prepared_tail_does_not_warn(self):
+        cells = {f"A{i}": {"input": {"numberValue": i}} for i in range(2, 1002)}
+        cells.update({f"B{i}": cell() for i in range(2, 1012)})
+        report = audit(snapshot(cells), {})
+        self.assertEqual(report["warning_count"], 0)
+        self.assertEqual(report["sheets"][0]["blank_formula_rows_without_data"], 10)
+
+    def test_blank_tail_after_real_data_keeps_exact_bounds(self):
+        cells = {f"A{i}": {"input": {"stringValue": "Record"}} for i in range(2, 1002)}
+        cells.update({f"B{i}": cell() for i in range(2, 1202)})
+        report = audit(snapshot(cells), {})
+        self.assertEqual([w["kind"] for w in report["warnings"]], ["blank_formula_tail"])
+        self.assertEqual(report["warnings"][0]["ranges"], ["B1002:B1201"])
+
+    def test_distant_note_does_not_hide_an_empty_formula_block(self):
+        cells = {"A2000": {"input": {"stringValue": "Note"}}}
+        cells.update({f"B{i}": cell() for i in range(2, 202)})
+        report = audit(snapshot(cells), {})
+        self.assertEqual(report["warnings"][0]["kind"], "blank_formula_tail")
+        self.assertEqual(report["warnings"][0]["ranges"], ["B2:B201"])
+
+    def test_missing_results_in_large_formula_range_remain_unknown(self):
+        cells = {f"B{i}": {"input": {"formulaValue": "=A1"}} for i in range(2, 1602)}
+        report = audit(snapshot(cells), {})
+        self.assertEqual(report["warning_count"], 0)
+        self.assertEqual(report["sheets"][0]["formula_rows_without_results"], 1600)
+
+    def test_whitespace_is_blank_but_errors_are_not_data_support(self):
+        cells = {}
+        for row in range(2, 202):
+            cells[f"A{row}"] = cell(result={"errorValue": {"type": "REF"}})
+            cells[f"B{row}"] = cell(result={"stringValue": "  "})
+        report = audit(snapshot(cells), {})
+        self.assertEqual(report["warnings"][0]["ranges"], ["B2:B201"])
+
+    def test_scattered_empty_holes_are_not_a_contiguous_tail(self):
+        cells = {f"B{i}": cell() for i in range(1, 202)}
+        cells.update({f"A{i}": {"input": {"numberValue": 0}} for i in range(2, 202, 2)})
+        self.assertEqual(audit(snapshot(cells), {})["warning_count"], 0)
+
     def test_reports_every_sheet_without_fabricating_load_time(self):
         snap = snapshot({}, load_ms=400, load_measurement="server-side")
         second = deepcopy(snap["files"][0]["sheets"][0]);second["properties"]["sheetId"] = 2;second.pop("timings")

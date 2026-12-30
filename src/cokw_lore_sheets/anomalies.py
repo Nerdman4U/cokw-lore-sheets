@@ -36,6 +36,30 @@ def settings(raw):
     return result
 
 
+
+def blank(value):
+    """Only a recorded empty value is blank; zero, False and errors are not."""
+    return not value or (set(value) == {"stringValue"} and not value["stringValue"].strip())
+
+
+def formula_spans(address_rows):
+    """Exact contiguous spans, without expanding gaps or allocated grid rows."""
+    columns = {}
+    for addr, row in address_rows.items():
+        columns.setdefault(re.match(r"[A-Z]+", addr)[0], []).append(row)
+    spans = []
+    for column, numbers in sorted(columns.items()):
+        numbers.sort()
+        start = end = numbers[0]
+        for row in numbers[1:]:
+            if row != end + 1:
+                spans.append((f"{column}{start}:{column}{end}", start, end))
+                start = row
+            end = row
+        spans.append((f"{column}{start}:{column}{end}", start, end))
+    return spans
+
+
 def audit(snapshot, config, check_times=None):
     policy = settings(config.get("anomalies"))
     reports, warnings = [], []
@@ -47,52 +71,60 @@ def audit(snapshot, config, check_times=None):
             for rule in policy["rules"]:
                 if re.search(rule.get("file_pattern", ".*"), file["name"]) and re.search(rule.get("sheet_pattern", ".*"), props["title"]):
                     limits.update(rule)
-            formulas, literal_rows, result_rows = {}, set(), set()
+            formulas, literal_rows, result_rows, data_rows = {}, set(), set(), set()
             for addr, cell in sheet.get("cells", {}).items():
                 row = int(re.search(r"[1-9][0-9]*$", addr)[0])
                 entered = cell.get("input", {})
                 if "formulaValue" in entered:
                     formulas[addr] = (row, cell)
-                elif entered and entered.get("stringValue") != "":
+                elif not blank(entered):
                     literal_rows.add(row)
+                    data_rows.add(row)
                 result = cell.get("result", {})
-                if result and result.get("stringValue") != "":
+                if not blank(result):
                     result_rows.add(row)
+                    if "errorValue" not in result:
+                        data_rows.add(row)
             formula_rows = {row for row, _ in formulas.values()}
             last_formula = max(formula_rows, default=0)
             last_literal = max(literal_rows, default=0)
+            last_data = max(data_rows, default=0)
+            # A formula may be awaiting a value on the same row. Its blank output
+            # is not surplus while that row contains literal or calculated data.
+            unsupported = {addr: row for addr, (row, cell) in formulas.items()
+                           if row not in data_rows and "result" in cell and blank(cell["result"])}
+            unsupported_rows = set(unsupported.values())
+            last_blank_formula = max(unsupported_rows, default=0)
+            empty_extent = max(0, last_blank_formula - last_data)
+            spans = formula_spans(unsupported)
+            ranges = [label for label, _, _ in spans]
             local = []
             if limits["enabled"]:
-                if last_formula > limits["max_formula_row"]:
+                # The legacy option names remain compatible, but their limits
+                # apply to empty, unsupported formulas, not valid table size.
+                if empty_extent > limits["max_formula_row"]:
                     local.append({"kind": "formula_extent", "last_formula_row": last_formula,
-                                  "limit": limits["max_formula_row"]})
-                if len(formula_rows) > limits["max_formula_rows"]:
-                    local.append({"kind": "many_formula_rows", "formula_rows": len(formula_rows),
-                                  "limit": limits["max_formula_rows"]})
-                # Blank output is only supporting evidence, never proof a formula is useless.
-                tail = {addr: row for addr, (row, cell) in formulas.items()
-                        if row > last_literal and "result" in cell and
-                        (not cell["result"] or cell["result"] == {"stringValue": ""})}
-                if len(set(tail.values())) >= limits["min_blank_tail_rows"]:
-                    spans = {}
-                    for addr, row in tail.items():
-                        spans.setdefault(re.match(r"[A-Z]+", addr)[0], []).append(row)
-                    ranges = []
-                    for column, numbers in sorted(spans.items()):
-                        numbers.sort(); start = end = numbers[0]
-                        for row in numbers[1:]:
-                            if row != end + 1:
-                                ranges.append(f"{column}{start}:{column}{end}"); start = row
-                            end = row
-                        ranges.append(f"{column}{start}:{column}{end}")
-                    local.append({"kind": "blank_formula_tail", "formula_rows": len(set(tail.values())),
-                                  "ranges": ranges, "action": "Review dependencies and intended row bounds, then remove confirmed surplus formulas in the spreadsheet; do not merely hide them in the snapshot"})
+                                  "last_data_row": last_data, "empty_extent_rows": empty_extent,
+                                  "ranges": ranges, "limit": limits["max_formula_row"]})
+                if len(unsupported_rows) > limits["max_formula_rows"]:
+                    local.append({"kind": "many_formula_rows", "formula_rows": len(unsupported_rows),
+                                  "ranges": ranges, "limit": limits["max_formula_rows"]})
+                long_spans = [(label, start, end) for label, start, end in spans
+                              if end - start + 1 >= limits["min_blank_tail_rows"]]
+                if long_spans:
+                    tail_rows = {row for _, start, end in long_spans for row in range(start, end + 1)}
+                    local.append({"kind": "blank_formula_tail", "formula_rows": len(tail_rows),
+                                  "ranges": [label for label, _, _ in long_spans],
+                                  "action": "Review dependencies and intended row bounds, then remove confirmed surplus formulas in the spreadsheet; do not merely hide them in the snapshot"})
             ident = {"file_id": file["id"], "file_name": file["name"],
                      "sheet_id": props["sheetId"], "sheet_name": props["title"]}
             warnings.extend({**ident, **w, "automatic_deletion_safe": False} for w in local)
             timing = sheet.get("timings", {})
             reports.append({**ident, "formula_cells": len(formulas), "formula_rows": len(formula_rows),
                             "last_formula_row": last_formula, "last_literal_row": last_literal,
+                            "last_data_row": last_data, "data_rows": len(data_rows),
+                            "blank_formula_rows_without_data": len(unsupported_rows),
+                            "formula_rows_without_results": len({row for row, cell in formulas.values() if "result" not in cell}),
                             "last_result_row": max(result_rows, default=0),
                             "grid_rows": props.get("gridProperties", {}).get("rowCount"),
                             "load_ms": timing.get("load_ms"),
